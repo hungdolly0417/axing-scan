@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<title>阿杏｜拍發票</title>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: #fff;
+    font-family: -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; }
+  #cam { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  #stage { position: relative; flex: 1; overflow: hidden; background: #000; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #guide { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #FBF7F0; color: #1F2A33; padding: 24px; text-align: center; line-height: 1.7; font-size: 16px; }
+  #guide .big { font-size: 56px; }
+  #guide b { color: #3B78C2; }
+  #cam.live #guide { display: none; }
+  #cam:not(.live) #frame, #cam:not(.live) #tip, #cam:not(.live) video { display: none; }
+  #frame { position: absolute; left: 6%; right: 6%; top: 32%; height: 30%;
+    border: 3px solid rgba(255,255,255,.85); border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); }
+  #frame .half { position: absolute; top: 8px; font-size: 13px; color: #fff; background: rgba(0,0,0,.45);
+    padding: 2px 8px; border-radius: 99px; }
+  #frame .l { left: 8px; } #frame .r { right: 8px; }
+  #frame .half.ok { background: #1D8C6E; }
+  #tip { position: absolute; left: 0; right: 0; top: 14px; text-align: center; font-size: 16px; font-weight: 700;
+    text-shadow: 0 1px 3px #000; padding: 0 16px; line-height: 1.5; }
+  #bar { background: #FBF7F0; color: #1F2A33; padding: 12px 16px 18px; }
+  #status { font-size: 15px; min-height: 22px; text-align: center; }
+  .row { display: flex; gap: 10px; margin-top: 10px; }
+  button, .btn { flex: 1; font-size: 16px; font-weight: 700; border: 0; border-radius: 99px; padding: 13px;
+    background: #EAF2FB; color: #2D64A6; text-align: center; cursor: pointer; }
+  .primary { background: #3B78C2; color: #fff; }
+  #result { display: none; position: fixed; inset: 0; background: #FBF7F0; color: #1F2A33; padding: 20px 16px; overflow: auto; z-index: 5; }
+  #result.on { display: block; }
+  #result h1 { font-size: 22px; margin: 6px 0 12px; }
+  #result pre { white-space: pre-wrap; font-family: inherit; font-size: 16px; line-height: 1.7; background: #fff;
+    border-radius: 14px; padding: 14px; margin: 0 0 16px; }
+  #count { font-size: 13px; color: #6B7780; text-align: center; margin-top: 8px; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<div id="cam">
+  <div id="stage">
+    <video id="v" playsinline muted autoplay></video>
+    <div id="frame"><span class="half l" id="hl">左 QR</span><span class="half r" id="hr">右 QR</span></div>
+    <div id="tip">把發票下面兩個 QR code 放進框裡<br>拿穩、靠近一點</div>
+    <div id="guide">
+      <div class="big">🧾</div>
+      <div>按下面<b>「📷 拍發票」</b><br>對準發票<b>下面兩個 QR code</b>，拍大一點、拍清楚<br>
+        拍完阿杏就會記好，再按一次拍下一張</div>
+    </div>
+  </div>
+  <div id="bar">
+    <div id="status">正在打開鏡頭…</div>
+    <div class="row">
+      <button id="torch" style="display:none">開手電筒</button>
+      <label class="btn primary" id="picBtn" for="pic">📷 拍發票</label>
+      <input id="pic" type="file" accept="image/*" capture="environment">
+    </div>
+    <div id="count"></div>
+  </div>
+</div>
+
+<div id="result">
+  <h1 id="rtitle">已記錄 ✅</h1>
+  <pre id="rtext"></pre>
+  <div class="row"><button class="primary" id="next">掃下一張</button></div>
+</div>
+
+<canvas id="c" style="display:none"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+/*
+ * 阿杏｜鏡頭掃發票（公用手機用）
+ * 這份放在 GitHub Pages（Apps Script 網頁不給開即時鏡頭）。和 src/ScanPage.html 幾乎一樣，改一邊記得另一邊也改。
+ * 即時鏡頭：對著發票自動讀左右兩個 QR（jsQR，在手機上解）。鏡頭打不開就用拍照模式。
+ * 送出：POST 到阿杏（Webhook.gs doPost，type=invoiceScan），要帶「整理發票」給的金鑰。
+ * 讀到 → 連同一張畫面截圖（給阿杏讀「時間」、存檔）送到 submitInvoiceScan（Invoice.gs）→ 寫進發票總表。
+ * 位元組原樣傳回去（一個字元 = 一個位元組），中文品名由伺服器依發票標的編碼轉（Big5／UTF-8）。
+ */
+var API = 'https://script.google.com/macros/s/AKfycbzhpyq6MM6Z615VMa-e9Przkenesm_X5RHHtyDzhaGaNK6mGhy9LJnrkvlEpzR5EpjxKw/exec';
+var KEY = (location.hash.match(/k=([0-9a-f]+)/) || [])[1] || '';   // 金鑰在 # 後面（不會送到 GitHub），阿杏「整理發票」給的連結才有
+var v = document.getElementById('v'), cv = document.getElementById('c'), ctx = cv.getContext('2d', { willReadFrequently: true });
+var statusEl = document.getElementById('status');
+var found = { left: null, right: null, t: 0, photo: null };
+var busy = false, paused = false, track = null, done = {}, n = 0;
+
+function say(s) { statusEl.textContent = s; }
+function bytesStr(arr) { var s = ''; for (var i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i] & 255); return s; }
+function isLeft(s) { return /^[A-Z]{2}\d{8}\d{7}\d{4}[0-9A-Fa-f]{16}/.test(s); }
+function isRight(s) { return s.slice(0, 2) === '**'; }
+/** 左 QR 記的整張發票品項數（0 就不用等右 QR）。 */
+function itemTotal(left) { var m = left.slice(77).match(/^:[^:]*:(\d+):(\d+):[012]/); return m ? Number(m[2]) : 0; }
+
+function setHalf(id, ok) { document.getElementById(id).className = 'half ' + (id === 'hl' ? 'l' : 'r') + (ok ? ' ok' : ''); }
+
+/** 在畫布的一塊區域找 QR，回傳位元組字串或 null。 */
+function scanRegion(x, y, w, h, invert) {
+  if (w < 40 || h < 40) return null;
+  var img = ctx.getImageData(x, y, w, h);
+  var r = jsQR(img.data, w, h, { inversionAttempts: invert ? 'attemptBoth' : 'dontInvert' });
+  return r ? bytesStr(r.binaryData) : null;
+}
+
+/** 一張畫面：整張、左半、右半各找一次。 */
+function scanCanvas(W, H, invert) {
+  var out = [];
+  [[0, 0, W, H], [0, 0, Math.round(W * 0.56), H], [Math.round(W * 0.44), 0, W - Math.round(W * 0.44), H]].forEach(function (r) {
+    var s = scanRegion(r[0], r[1], r[2], r[3], invert);
+    if (s) out.push(s);
+  });
+  return out;
+}
+
+function take(list) {
+  list.forEach(function (s) {
+    if (isLeft(s)) {
+      if (found.left !== s) { found.left = s; found.right = null; found.t = Date.now(); found.photo = snapshot(); }
+    } else if (isRight(s) && found.left) {
+      found.right = s;
+    }
+  });
+  setHalf('hl', !!found.left); setHalf('hr', !!found.right);
+  if (!found.left) return;
+  var no = found.left.slice(0, 10);
+  if (done[no]) { say('這張剛剛記過了（' + no + '），換下一張'); found.left = null; return; }
+  var need = itemTotal(found.left) > 0;
+  if (!need || found.right) return send();
+  var wait = Date.now() - found.t;
+  say('讀到左邊了 👍 右邊 QR 也放進框裡…');
+  if (wait > 4000) send();               // 右邊一直讀不到：先用左邊記（品項可能不完整）
+}
+
+/** 目前畫面存一張 JPEG（給阿杏讀時間、存進發票照片），長邊最多 1600。 */
+function snapshot() {
+  var src = v.videoWidth ? v : null;
+  if (!src) return null;
+  var s = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
+  var c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+function send(msg) {
+  if (busy) return;
+  busy = true; paused = true;
+  say(msg || '記錄中…');
+  if (navigator.vibrate) navigator.vibrate(80);
+  var left = found.left, right = found.right, photo = found.photo;
+  fetch(API, { method: 'POST', body: JSON.stringify({ type: 'invoiceScan', key: KEY, left: left, right: right, photo: photo }) })
+    .then(function (res) { return res.json(); })
+    .then(function (r) { busy = false; show(r, left); })
+    .catch(function (e) { busy = false; show({ ok: false, msg: '送出失敗（網路不穩？）：' + (e && e.message || e) + '\n請再掃一次。' }, left); });
+}
+
+function show(r, left) {
+  if (r.ok) { if (left) done[left.slice(0, 10)] = 1; if (!r.dup) n++; }
+  document.getElementById('rtitle').textContent = !r.ok ? '沒記到 🙏' : r.dup ? '這張記過了' : '已記錄 ✅';
+  document.getElementById('rtext').textContent = r.msg;
+  document.getElementById('result').className = 'on';
+  document.getElementById('count').textContent = n ? '這次掃了 ' + n + ' 張' : '';
+}
+
+document.getElementById('next').onclick = function () {
+  document.getElementById('result').className = '';
+  found = { left: null, right: null, t: 0, photo: null };
+  setHalf('hl', false); setHalf('hr', false);
+  paused = false; say(document.getElementById('cam').className === 'live' ? '對準下一張' : '');
+};
+
+/* ── 鏡頭 ── */
+var last = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (paused || busy || !v.videoWidth || t - last < 120) return;
+  last = t;
+  var s = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+  cv.width = Math.round(v.videoWidth * s); cv.height = Math.round(v.videoHeight * s);
+  ctx.drawImage(v, 0, 0, cv.width, cv.height);
+  take(scanCanvas(cv.width, cv.height, false));
+}
+
+function start() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return noCam('這個瀏覽器不能開鏡頭');
+  navigator.mediaDevices.getUserMedia({ audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } })
+    .then(function (stream) {
+      v.srcObject = stream;
+      track = stream.getVideoTracks()[0];
+      try {
+        var cap = track.getCapabilities ? track.getCapabilities() : {};
+        if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+        if (cap.torch) document.getElementById('torch').style.display = '';
+      } catch (e) { /* 不支援就算了 */ }
+      return v.play();
+    })
+    .then(function () {
+      document.getElementById('cam').className = 'live';
+      var b = document.getElementById('picBtn'); b.textContent = '改用拍照'; b.className = 'btn';
+      say('對準發票的 QR code'); requestAnimationFrame(loop);
+    })
+    .catch(function (e) { noCam((e && e.name) + ''); });
+}
+
+/** 鏡頭打不開（Apps Script 網頁目前不給即時鏡頭）→ 用拍照模式，不顯示錯誤。 */
+function noCam(why) {
+  console.log('即時鏡頭不能用：' + why);
+  say('');
+}
+
+var torchOn = false;
+document.getElementById('torch').onclick = function () {
+  torchOn = !torchOn;
+  track.applyConstraints({ advanced: [{ torch: torchOn }] });
+  this.textContent = torchOn ? '關手電筒' : '開手電筒';
+};
+
+/* ── 拍照（鏡頭打不開時用） ── */
+document.getElementById('pic').onchange = function () {
+  var f = this.files && this.files[0];
+  this.value = '';
+  if (!f) return;
+  say('讀取中…');
+  var img = new Image();
+  img.onload = function () {
+    var got = [];
+    [1600, 1100, 2400].some(function (max) {
+      var s = Math.min(1, max / Math.max(img.width, img.height));
+      cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+      got = got.concat(scanCanvas(cv.width, cv.height, true));
+      return got.some(isLeft) && got.some(isRight);
+    });
+    var left = got.filter(isLeft)[0] || null;   // 手機讀不到 QR：照片送給阿杏再讀一次
+    var s2 = Math.min(1, 1600 / Math.max(img.width, img.height));
+    var c = document.createElement('canvas');
+    c.width = Math.round(img.width * s2); c.height = Math.round(img.height * s2);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+    if (left && done[left.slice(0, 10)]) return say('這張剛剛記過了');
+    found = { left: left, right: got.filter(isRight)[0] || null, t: Date.now(), photo: c.toDataURL('image/jpeg', 0.85) };
+    send(left ? '記錄中…' : '手機讀不到 QR，交給阿杏再讀一次…（約 20 秒）');
+  };
+  img.src = URL.createObjectURL(f);
+};
+
+if (!KEY) {
+  document.getElementById('guide').innerHTML = '<div class="big">🔒</div><div>請在阿杏按<b>「整理發票」</b>，<br>從阿杏給的連結打開這一頁。</div>';
+  document.getElementById('bar').style.display = 'none';
+} else {
+  start();
+}
+</script>
+</body>
+</html>
